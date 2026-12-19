@@ -7,8 +7,8 @@ from coremltools.models.compute_plan import MLComputePlan
 
 
 def summarise(path, units=ct.ComputeUnit.CPU_AND_GPU):
-    compiled = ct.models.MLModel(path, compute_units=units).get_compiled_model_path()
-    plan = MLComputePlan.load_from_path(path=compiled, compute_units=units)
+    model = ct.models.MLModel(path, compute_units=units)   # keep it: its compiled copy goes away with it
+    plan = MLComputePlan.load_from_path(path=model.get_compiled_model_path(), compute_units=units)
     picked, can, cost = collections.Counter(), collections.Counter(), collections.Counter()
     for f in plan.model_structure.program.functions.values():
         for op in f.block.operations:
