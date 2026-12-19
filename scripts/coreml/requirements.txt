@@ -6,4 +6,4 @@ torchvision==0.22.0
 onnx2torch==1.5.15
 onnx
 onnxruntime
-numpy
+numpy==2.2.6   # NumPy 2.5 breaks coremltools 9.0
