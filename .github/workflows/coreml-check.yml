@@ -6,37 +6,68 @@ on:
     branches: ['test/coreml-istft']
 
 jobs:
-  step:
+  gpu-step:
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - run: pip install -q torch==2.7.0 numpy==2.2.6
+      - name: The one big step on the Mac's GPU
+        timeout-minutes: 6
+        run: python scripts/coreml/istft_step_gpu.py
+
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: bs_roformer_sw_6stem, url: v0.1.0/bs_roformer_sw_6stem.onnx, flags: '' }
+          - { name: mvsep_mega_53, url: v0.2.0/mvsep_mega_53.onnx, flags: '--no-step-checks' }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - run: pip install -q -r scripts/coreml/requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+      - name: Convert
+        shell: bash
+        run: |
+          free -g; df -h .
+          curl -sSfL -o ${{ matrix.name }}.onnx https://github.com/tucktuckg00se/intersect-stem-models/releases/download/${{ matrix.url }}
+          mkdir -p work out
+          TMPDIR=$PWD/work python scripts/coreml/convert_coreml.py ${{ matrix.name }}.onnx out/${{ matrix.name }}.mlpackage 1,2,131072 ${{ matrix.flags }} 2>&1 | grep -vE "Warning|it/s|ops/s|passes/s"
+          cd scripts/coreml && python -c "
+          from pathlib import Path; from set_manifest_coreml import zip_package
+          o = Path('../../out'); zip_package(o / '${{ matrix.name }}.mlpackage', o / '${{ matrix.name }}_coreml.zip')"
+          cd ../../out && rm -rf ${{ matrix.name }}.mlpackage && ls -la && sha256sum *.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: '${{ matrix.name }}', path: out/, compression-level: 0, retention-days: 14 }
+
+  verify:
+    needs: convert
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with: { python-version: '3.12' }
-      - run: sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize; system_profiler SPDisplaysDataType | head -20
-      - run: pip install -q -r scripts/coreml/requirements.txt
-      - name: The one big step on its own
-        timeout-minutes: 8
-        run: python scripts/coreml/istft_step_bench.py 2>&1 | grep -vE "Warning|it/s|ops/s|passes/s"
-
-  released-plan:
-    runs-on: macos-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        zip: [bs_roformer_sw_6stem_coreml, mvsep_mega_53_coreml]
+        name: [bs_roformer_sw_6stem, mvsep_mega_53]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with: { python-version: '3.12' }
       - run: pip install -q -r scripts/coreml/requirements.txt
-      - name: Which chip runs each step of the released package
+      - uses: actions/download-artifact@v5
+        with: { name: '${{ matrix.name }}', path: new }
+      - name: New package against ONNX Runtime
+        run: cd new && unzip -q *.zip && rm *.zip && python ../scripts/coreml/verify_coreml.py ${{ matrix.name }}.mlpackage
+      - name: Released package against the same reference
+        if: always()
         run: |
-          curl -sSfL -o m.zip https://github.com/tucktuckg00se/intersect-stem-models/releases/download/v0.2.4/${{ matrix.zip }}.zip
-          unzip -q m.zip && rm m.zip
-          python scripts/coreml/compute_plan.py *.mlpackage 2>&1 | grep -v Warning
+          rm -rf new/*.mlpackage; mkdir old && cd old
+          curl -sSfL -o m.zip https://github.com/tucktuckg00se/intersect-stem-models/releases/download/v0.2.4/${{ matrix.name }}_coreml.zip
+          unzip -q m.zip && rm m.zip && cp ../new/*.npy . && python ../scripts/coreml/verify_coreml.py ${{ matrix.name }}.mlpackage || true
