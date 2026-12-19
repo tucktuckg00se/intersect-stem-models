@@ -4,6 +4,6 @@ coremltools==9.0
 torch==2.7.0
 torchvision==0.22.0
 onnx2torch==1.5.15
-onnx
-onnxruntime
+onnx==1.21.0          # with newer versions shapes go missing and the conversion stops
+onnxruntime==1.24.4
 numpy==2.2.6   # NumPy 2.5 breaks coremltools 9.0
