@@ -18,8 +18,11 @@ import coremltools as ct
 from onnx import numpy_helper
 from onnx2torch import convert
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # scripts/, for directml.*
 import onnx2torch_lstm  # noqa: F401  (registers the LSTM converter)
 import onnx2torch_stft  # noqa: F401  (registers the STFT converter)
+from directml.graphinfo import GraphInfo
+from directml.istft import rewrite_convtranspose_1d
 from fp16_weights import PASS_NAME as FP16_EXACT_WEIGHTS, put_back_weights, take_fp16_weights
 
 
@@ -120,6 +123,37 @@ def downgrade_to_opset17(model):
     return model
 
 
+def replace_istft_convtranspose(model, work, in_name, x):
+    """iSTFT ConvTranspose -> MatMul + overlap-add (scripts/directml/istft.py, same output). The transposed
+    convolution is extremely slow on GPUs at these sizes: MVSep Mega 53 took 27 minutes a segment on an M5 Ultra
+    (INTERSECT issue 68). Its input sizes come from one ONNX Runtime run, as static inference can't find them."""
+    g = model.graph
+    names = [n.input[0] for n in g.node if n.op_type == "ConvTranspose"]
+    if not names:
+        return 0
+    probe = onnx.ModelProto()
+    probe.CopyFrom(model)
+    del probe.graph.output[:]   # only the steps before the transposed convolutions run
+    probe.graph.output.extend(onnx.helper.make_tensor_value_info(n, onnx.TensorProto.FLOAT, None) for n in names)
+    path = os.path.join(work, "sizes.onnx")
+    onnx.save(probe, path)
+    del probe
+    gc.collect()
+    so = ort.SessionOptions()
+    so.log_severity_level = 3
+    so.enable_cpu_mem_arena = False
+    session = ort.InferenceSession(path, so, providers=["CPUExecutionProvider"])
+    sizes = [list(y.shape) for y in session.run(names, {in_name: x})]
+    del session
+    os.remove(path)
+    gc.collect()
+    count = rewrite_convtranspose_1d(model, GraphInfo(model, {n: (onnx.TensorProto.FLOAT, d) for n, d in zip(names, sizes)}))
+    print(f"replaced {count} of {len(names)} transposed convolutions (input sizes {sizes})", flush=True)
+    if count != len(names):
+        raise RuntimeError("a transposed convolution couldn't be replaced")
+    return count
+
+
 def run_onnx(path, in_name, x):
     so = ort.SessionOptions()
     so.log_severity_level = 3
@@ -177,6 +211,12 @@ def main():
             y17 = run_onnx(down, in_name, x)
             print(f"opset {opset} -> 17 rewrite vs original: {'bit-identical' if np.array_equal(ref, y17) else f'SNR {snr_db(ref, y17):.1f} dB'}", flush=True)
             del y17
+    if replace_istft_convtranspose(model, work, in_name, x) and step_checks:
+        istft = os.path.join(work, "istft.onnx")
+        onnx.save(model, istft)
+        yi = run_onnx(istft, in_name, x)
+        print(f"iSTFT rewrite vs original: {'bit-identical' if np.array_equal(ref, yi) else f'SNR {snr_db(ref, yi):.1f} dB'}", flush=True)
+        del yi
     for i, n in enumerate(model.graph.node):   # node names become module names: avoid clashes like "to"
         n.name = f"n{i}_{n.op_type}"
     dropped = drop_trailing_empty_inputs(model)

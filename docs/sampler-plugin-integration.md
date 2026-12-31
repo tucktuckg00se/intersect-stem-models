@@ -134,9 +134,12 @@ Run it on the slowest GPU you support. The reference is a GTX 745, whose compute
 
 On Macs, INTERSECT 0.20.1 and later run a model's native Core ML version when `DEVICE` is GPU. It downloads with the model, and a model installed without it shows UPDATE. Older plugins and other platforms ignore it.
 
-- `scripts/coreml/convert_coreml.py` converts the published ONNX file to an fp32 ML Program for macOS 13 and later, with the same inputs and outputs. The route is ONNX → PyTorch (onnx2torch, plus the LSTM and STFT converters in `scripts/coreml/`) → coremltools. Weights that are exactly representable in fp16 are stored as fp16, which loses nothing. The script checks the PyTorch copy against ONNX Runtime before converting, and saves a reference input and output next to the package. Install `scripts/coreml/requirements.txt` first. For MVSep Mega 53, pass `--no-step-checks` and point `TMPDIR` at a disk.
+- `scripts/coreml/convert_coreml.py` converts the published ONNX file to an fp32 ML Program for macOS 13 and later, with the same inputs and outputs. The route is ONNX → PyTorch (onnx2torch, plus the LSTM and STFT converters in `scripts/coreml/`) → coremltools. The iSTFT's transposed convolution is rewritten as MatMul + overlap-add, as for DirectML: on a Mac's GPU it took MVSep Mega 53 about 28 minutes per segment on an M5 Ultra, and 0.22 seconds without it ([INTERSECT #68](https://github.com/tucktuckg00se/INTERSECT/issues/68)). Weights that are exactly representable in fp16 are stored as fp16, which loses nothing. The script checks the PyTorch copy against ONNX Runtime before converting, and saves a reference input and output next to the package. Install `scripts/coreml/requirements.txt` first. For MVSep Mega 53, pass `--no-step-checks` and point `TMPDIR` at a disk.
 - `scripts/coreml/verify_coreml.py` runs on a Mac. It compares the package against that reference, fails below 60 dB, and times it.
 - `scripts/coreml/set_manifest_coreml.py` zips the package and sets `artifacts.coreml` on the model: the zip's name, URL, size and SHA-256, the package name, the ONNX file it was converted from, and the measured fidelity.
+- `scripts/coreml/compute_plan.py` runs on a Mac (macOS 14.4 and later). It says which chip Core ML picks for each step of a package.
+
+When a package's content changes, give the package and its zip a new name (`mvsep_mega_53_v2.mlpackage`), or nobody who has the old one is offered UPDATE. List the old package names in `artifacts.coreml.replaces` (`--replaces`). INTERSECT versions that read it delete the old package once the new one is installed; older ones leave it in the models folder.
 
 The zip follows the release rules above, like a model file: it stays in the release that first hosted it.
 

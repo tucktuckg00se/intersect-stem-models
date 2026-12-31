@@ -7,7 +7,10 @@ INTERSECT on macOS downloads and unpacks it next to the ONNX file and runs it fo
 plugins and other platforms ignore the field.
 
 usage: set_manifest_coreml.py MANIFEST.json MODEL_ID PACKAGE.mlpackage --release v0.2.N --out-dir DIR
-           --source-url URL --source-sha256 HEX [--fidelity-db DB]
+           --source-url URL --source-sha256 HEX [--fidelity-db DB] [--replaces OLD.mlpackage ...]
+
+A changed package needs a new file name, or nobody who has the old one is offered UPDATE. Name the old one with
+--replaces, so INTERSECT can delete it once the new one is installed.
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ def main() -> int:
     p.add_argument("--source-url", required=True, help="the ONNX file the package was converted from")
     p.add_argument("--source-sha256", required=True)
     p.add_argument("--fidelity-db", type=float, help="SNR of Core ML against ONNX Runtime on the reference input")
+    p.add_argument("--replaces", nargs="+", default=[], metavar="OLD.mlpackage", help="earlier package names")
     args = p.parse_args()
 
     package = args.package.resolve()
@@ -68,6 +72,10 @@ def main() -> int:
         "converted_from": {"url": args.source_url, "sha256": args.source_sha256,
                            "script": "scripts/coreml/convert_coreml.py"},
     }
+    if package.name in args.replaces:
+        raise SystemExit("--replaces names the new package itself")
+    if args.replaces:
+        coreml["replaces"] = args.replaces
     if args.fidelity_db is not None:
         coreml["fidelity_db_vs_onnxruntime"] = round(args.fidelity_db, 1)
     entry.setdefault("artifacts", {})["coreml"] = coreml

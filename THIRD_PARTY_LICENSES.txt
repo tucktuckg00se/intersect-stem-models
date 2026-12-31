@@ -39,6 +39,8 @@ authors.
                                              by intersect-stem-models (scripts/coreml/convert_coreml.py).
   mvsep_mega_53_coreml.zip          v0.2.4   mvsep_mega_53.onnx (above), converted to Core ML by
                                              intersect-stem-models (scripts/coreml/convert_coreml.py).
+  mvsep_mega_53_v2_coreml.zip       v0.2.5   mvsep_mega_53.onnx (above), converted to Core ML by
+                                             intersect-stem-models (scripts/coreml/convert_coreml.py).
 
 Copyright notices
 -----------------
@@ -53,6 +55,7 @@ Copyright notices
   scnet_coreml.zip                 Copyright (c) 2024 starrytong
   bs_roformer_sw_6stem_coreml.zip  Copyright (c) jarredou
   mvsep_mega_53_coreml.zip         Copyright (c) 2024 Roman Solovyev (ZFTurbo)
+  mvsep_mega_53_v2_coreml.zip      Copyright (c) 2024 Roman Solovyev (ZFTurbo)
 
 ZFTurbo notes in issue #245 that he does not hold the copyright to all of the
 audio the Mega 53 model was trained on.
