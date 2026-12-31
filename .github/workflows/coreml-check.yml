@@ -1,61 +1,44 @@
-name: Core ML check (temporary)
+name: Core ML download check (temporary)
 
-# INTERSECT issue 68: MVSep Mega 53 is extremely slow on an M5 Ultra's GPU. Lives only on test/coreml-istft.
+# INTERSECT issue 68: checks the published v0.2.5 the way INTERSECT v0.21.1 gets it. Lives only on test/coreml-istft.
 on:
   push:
     branches: ['test/coreml-istft']
 
 jobs:
-  convert:
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
+  download-macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: bs_roformer_sw_6stem, url: v0.1.0/bs_roformer_sw_6stem.onnx, flags: '' }
-          - { name: mvsep_mega_53, url: v0.2.0/mvsep_mega_53.onnx, flags: '--no-step-checks' }
+        case: [fresh install, UPDATE from v0.2.4]
+    name: ${{ matrix.case }}
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with: { python-version: '3.12' }
-      - run: pip install -q -r scripts/coreml/requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
-      - name: Convert
-        shell: bash
+        with: { repository: tucktuckg00se/INTERSECT, ref: v0.21.1, path: plugin, submodules: recursive }
+      - name: Build the plugin's stem bench
+        working-directory: plugin
         run: |
-          free -g; df -h .
-          curl -sSfL -o ${{ matrix.name }}.onnx https://github.com/tucktuckg00se/intersect-stem-models/releases/download/${{ matrix.url }}
-          mkdir -p work out
-          TMPDIR=$PWD/work python scripts/coreml/convert_coreml.py ${{ matrix.name }}.onnx out/${{ matrix.name }}.mlpackage 1,2,131072 ${{ matrix.flags }} 2>&1 | grep -vE "Warning|it/s|ops/s|passes/s"
-          cd scripts/coreml && python -c "
-          from pathlib import Path; from set_manifest_coreml import zip_package
-          o = Path('../../out'); zip_package(o / '${{ matrix.name }}.mlpackage', o / '${{ matrix.name }}_coreml.zip')"
-          cd ../../out && rm -rf ${{ matrix.name }}.mlpackage && ls -la && sha256sum *.zip
-      - uses: actions/upload-artifact@v4
-        with: { name: '${{ matrix.name }}', path: out/, compression-level: 0, retention-days: 14 }
-
-  verify:
-    needs: convert
-    if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, macos-15]
-        name: [bs_roformer_sw_6stem, mvsep_mega_53]
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with: { python-version: '3.12' }
-      - run: pip install -q -r scripts/coreml/requirements.txt
-      - uses: actions/download-artifact@v5
-        with: { name: '${{ matrix.name }}', path: new }
-      - name: New package against ONNX Runtime
-        run: cd new && unzip -q *.zip && rm *.zip && python ../scripts/coreml/verify_coreml.py ${{ matrix.name }}.mlpackage
-      - name: Released package against the same reference
-        if: always()
+          curl -sSfL -o ort.zip https://github.com/tucktuckg00se/intersect-tools/releases/download/ort-1.24.2/onnxruntime-macos-arm64.zip
+          mkdir ort && unzip -q ort.zip -d ort
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DINTERSECT_BUILD_TESTS=ON -DINTERSECT_ORT_HEADERS_ROOT=$PWD/ort > /dev/null
+          cmake --build build --config Release --target IntersectStemBench -j4 > build.log 2>&1 || { tail -50 build.log; exit 1; }
+      - name: Install v0.2.4's files first
+        if: matrix.case != 'fresh install'
         run: |
-          rm -rf new/*.mlpackage; mkdir old && cd old
-          curl -sSfL -o m.zip https://github.com/tucktuckg00se/intersect-stem-models/releases/download/v0.2.4/${{ matrix.name }}_coreml.zip
-          unzip -q m.zip && rm m.zip && cp ../new/*.npy . && python ../scripts/coreml/verify_coreml.py ${{ matrix.name }}.mlpackage || true
+          mkdir -p ~/Library/INTERSECT/models && cd ~/Library/INTERSECT/models
+          B=https://github.com/tucktuckg00se/intersect-stem-models/releases/download
+          curl -sSfL -o mvsep_mega_53.onnx $B/v0.2.0/mvsep_mega_53.onnx & curl -sSfL -o old.zip $B/v0.2.4/mvsep_mega_53_coreml.zip & wait
+          unzip -q old.zip && rm old.zip && ls -la
+      - name: Download through the plugin and separate 10 s
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          B=$(find plugin/build -name IntersectStemBench -type f -perm -u+x | head -1); M=~/Library/INTERSECT/models; fail=0
+          curl -s https://api.github.com/rate_limit | python3 -c 'import json,sys; r=json.load(sys.stdin)["resources"]["core"]; print("GitHub API left for this runner:", r["remaining"], "of", r["limit"])' || true
+          "$B" mvsep-mega-53 gpu gen:10 out timeout=2000 2>&1 | tee bench.log | grep -v '^  \['
+          expect () { grep -qF -- "$1" bench.log && echo "ok: $1" || { echo "::error::missing: $1"; fail=1; }; }
+          expect "MVSep Mega 53 (mvsep_mega_53.onnx) on GPU (Core ML, mvsep_mega_53_v2.mlpackage)"
+          expect "RESULT model=mvsep-mega-53 device=gpu status=ok"
+          ls -la "$M"; shasum -a 256 "$M"/mvsep_mega_53_v2.mlpackage/Manifest.json "$M"/mvsep_mega_53_v2.mlpackage/Data/com.apple.CoreML/model.mlmodel "$M"/mvsep_mega_53_v2.mlpackage/Data/com.apple.CoreML/weights/weight.bin
+          exit $fail
